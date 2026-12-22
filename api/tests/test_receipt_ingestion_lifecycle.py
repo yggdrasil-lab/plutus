@@ -33,6 +33,7 @@ from app.services.receipt_ingestion import (
     ManualReceiptInput,
     PayslipEmailIngestionResult,
     PurchaseEmailIngestionResult,
+    ReceiptHeaderUpdateInput,
     ReceiptItemDraft,
     ReceiptNotFoundError,
     ReceiptParseError,
@@ -44,6 +45,7 @@ from app.services.receipt_ingestion import (
     ingest_payslip_email,
     ingest_purchase_receipt_email,
     reprocess_receipt_media,
+    update_receipt_header,
     upload_receipt_media,
 )
 
@@ -451,6 +453,25 @@ def test_lifecycle_domain_exceptions() -> None:
                         subject="",
                         text_body="",
                     ),
+                )
+
+            with pytest.raises(ReceiptValidationError):
+                update_receipt_header(
+                    db,
+                    no_media.id,
+                    ReceiptHeaderUpdateInput(currency="ééé", fields_set=frozenset({"currency"})),
+                )
+            with pytest.raises(ReceiptValidationError):
+                update_receipt_header(
+                    db,
+                    no_media.id,
+                    ReceiptHeaderUpdateInput(fields_set=frozenset({"unknown_field"})),
+                )
+            with pytest.raises(ReceiptNotFoundError):
+                update_receipt_header(
+                    db,
+                    999999,
+                    ReceiptHeaderUpdateInput(merchant="FreshMart Metro", fields_set=frozenset({"merchant"})),
                 )
     finally:
         Base.metadata.drop_all(bind=engine)

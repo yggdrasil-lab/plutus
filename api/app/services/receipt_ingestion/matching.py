@@ -139,8 +139,15 @@ def _resolve_tx_to_receipt_fx_rate(
     return None
 
 
-def _resolve_candidate_window(receipt: Receipt, is_payslip: bool) -> tuple[date, date]:
+def _resolve_candidate_window(
+    receipt: Receipt,
+    is_payslip: bool,
+    *,
+    wide: bool = False,
+) -> tuple[date, date]:
     r_date = receipt.receipt_date
+    if wide:
+        return r_date - timedelta(days=365), r_date + timedelta(days=365)
     if is_payslip:
         return r_date - timedelta(days=7), r_date + timedelta(days=14)
     if receipt.order_number or receipt.source_email_message_id:
@@ -263,12 +270,14 @@ def _score_candidate_transaction(
 def _evaluate_receipt_candidates(
     db: Session,
     receipt: Receipt,
+    *,
+    wide: bool = False,
 ) -> list[_ScoredCandidate]:
     target_amt = float(receipt.total_amount)
     r_date = receipt.receipt_date
     rec_curr = (receipt.currency or "NZD").strip().upper()
     is_payslip = getattr(receipt, "document_type", "receipt") == "payslip"
-    date_min, date_max = _resolve_candidate_window(receipt, is_payslip)
+    date_min, date_max = _resolve_candidate_window(receipt, is_payslip, wide=wide)
     sign_filter = Transaction.amount > 0 if is_payslip else Transaction.amount < 0
 
     linked_tx_subq = select(Receipt.transaction_id).where(
@@ -332,6 +341,7 @@ def find_receipt_transaction_candidates(
     receipt_id: int,
     *,
     limit: int = 5,
+    wide: bool = False,
 ) -> tuple[TransactionCandidateSnapshot, ...]:
     """Return top sorted detached candidate matching transactions for a receipt."""
     receipt = db.get(Receipt, receipt_id)
@@ -339,7 +349,7 @@ def find_receipt_transaction_candidates(
         raise ReceiptNotFoundError(f"Receipt {receipt_id} not found")
     if limit <= 0:
         return ()
-    scored = _evaluate_receipt_candidates(db, receipt)
+    scored = _evaluate_receipt_candidates(db, receipt, wide=wide)
     return tuple(_to_candidate_snapshot(item) for item in scored[:limit])
 
 

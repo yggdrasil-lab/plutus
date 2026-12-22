@@ -94,6 +94,15 @@ class ReceiptCreate(ReceiptBase):
     items: list[ReceiptItemCreate] = []
 
 
+class ReceiptHeaderUpdate(BaseModel):
+    receipt_date: Optional[date] = None
+    merchant: Optional[str] = Field(default=None, max_length=150)
+    total_amount: Optional[float] = Field(default=None, ge=0.0)
+    currency: Optional[str] = Field(default=None, max_length=3)
+    order_number: Optional[str] = Field(default=None, max_length=128)
+    notes: Optional[str] = None
+
+
 class ReceiptRead(ReceiptBase):
     id: int
     transaction_id: Optional[int] = None

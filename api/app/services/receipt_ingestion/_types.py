@@ -126,6 +126,19 @@ class ManualReceiptInput:
 
 
 @dataclass(frozen=True)
+class ReceiptHeaderUpdateInput:
+    """Immutable command contract for partially updating receipt header fields."""
+
+    receipt_date: Optional[date] = None
+    merchant: Optional[str] = None
+    total_amount: Optional[float] = None
+    currency: Optional[str] = None
+    order_number: Optional[str] = None
+    notes: Optional[str] = None
+    fields_set: frozenset[str] = frozenset()
+
+
+@dataclass(frozen=True)
 class ReceiptSnapshot:
     """Detached immutable view of a persisted receipt or payslip and its items."""
 

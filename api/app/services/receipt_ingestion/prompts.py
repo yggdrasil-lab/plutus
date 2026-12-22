@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+from datetime import date
 import logging
 from typing import Any, Callable, Optional
 
@@ -60,11 +61,24 @@ def build_receipt_category_options(db: Optional[Session] = None) -> str:
     return " | ".join(names)
 
 
-def build_receipt_parsing_prompt(db: Optional[Session] = None) -> str:
+_DATE_FORMAT_GUIDANCE = (
+    "Date format: receipts from NZ, AU, UK, and SG commonly use DD/MM/YY or DD/MM/YYYY "
+    "(day before month, e.g. 05/11/26 means 2026-11-05, not 2026-05-11)."
+)
+
+
+def build_receipt_parsing_prompt(
+    db: Optional[Session] = None,
+    *,
+    reference_date: Optional[date] = None,
+) -> str:
     """Build the single-receipt extraction prompt with live Category Taxonomy options."""
     category_options = build_receipt_category_options(db)
+    ref_date = reference_date or date.today()
     return f"""You are a specialized receipt parsing engine.
 Extract the merchant name, receipt date (YYYY-MM-DD), 3-letter ISO currency code (e.g. NZD, AUD, USD, SGD, EUR, GBP, JPY, MYR), order number (if any), total amount, tax amount (if any), and itemized line items from this receipt.
+{_DATE_FORMAT_GUIDANCE}
+Today's date is {ref_date.isoformat()}. Verify the month and year carefully if a date appears many months away from today.
 
 Respond STRICTLY with valid JSON following this exact schema:
 {{
@@ -96,6 +110,7 @@ def build_multi_order_email_receipt_prompt(db: Optional[Session] = None) -> str:
     return f"""You are a specialized e-commerce and purchase receipt extraction engine.
 An email may contain ONE or MULTIPLE distinct orders or shipments (for example, split Amazon orders with separate order numbers and totals).
 Extract EVERY distinct purchase order in the email as its own entry inside `orders`.
+{_DATE_FORMAT_GUIDANCE}
 
 Respond STRICTLY with valid JSON following this exact schema:
 {{
