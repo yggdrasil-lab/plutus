@@ -12,6 +12,7 @@ from app.services.ai_gateway import AiGateway
 from app.services.receipt_ingestion._types import (
     ManualReceiptInput,
     PdfTextExtractor,
+    ReceiptHeaderUpdateInput,
     ReceiptNotFoundError,
     ReceiptParseError,
     ReceiptSnapshot,
@@ -42,6 +43,72 @@ from app.services.receipt_ingestion.sanitization import (
 )
 
 _VALID_DOCUMENT_TYPES = frozenset({"receipt", "payslip"})
+_HEADER_UPDATE_FIELDS = frozenset(
+    {"receipt_date", "merchant", "total_amount", "currency", "order_number", "notes"}
+)
+
+
+def update_receipt_header(
+    db: Session,
+    receipt_id: int,
+    payload: ReceiptHeaderUpdateInput,
+) -> ReceiptSnapshot:
+    """Update mutable header fields on a receipt and re-match if currently unlinked."""
+    receipt = db.get(Receipt, receipt_id)
+    if receipt is None:
+        raise ReceiptNotFoundError(f"Receipt {receipt_id} not found")
+    updates = _validate_header_update_fields(payload)
+    for field_name, value in updates.items():
+        setattr(receipt, field_name, value)
+    db.commit()
+    db.refresh(receipt)
+    if receipt.transaction_id is None:
+        match_receipt_to_transaction(db, receipt.id)
+    return load_receipt_snapshot(db, receipt.id)
+
+
+def _validate_currency_code(raw_currency: Optional[str]) -> str:
+    if raw_currency is None:
+        raise ReceiptValidationError("Currency cannot be null")
+    cleaned = raw_currency.strip().upper()
+    if len(cleaned) != 3 or not cleaned.isascii() or not cleaned.isalpha():
+        raise ReceiptValidationError(
+            f"Invalid ISO currency code '{raw_currency}'. Expected 3 alphabetic characters."
+        )
+    return cleaned
+
+
+def _validate_header_update_fields(payload: ReceiptHeaderUpdateInput) -> dict[str, Any]:
+    if not payload.fields_set:
+        raise ReceiptValidationError("No header fields provided to update")
+    unknown = payload.fields_set - _HEADER_UPDATE_FIELDS
+    if unknown:
+        raise ReceiptValidationError(f"Unsupported header field(s): {', '.join(sorted(unknown))}")
+    updates: dict[str, Any] = {}
+    if "receipt_date" in payload.fields_set:
+        if payload.receipt_date is None:
+            raise ReceiptValidationError("Receipt date cannot be null")
+        updates["receipt_date"] = payload.receipt_date
+    if "merchant" in payload.fields_set:
+        merchant = payload.merchant.strip() if payload.merchant is not None else ""
+        if not merchant:
+            raise ReceiptValidationError("Merchant cannot be empty")
+        updates["merchant"] = merchant[:150]
+    if "total_amount" in payload.fields_set:
+        if payload.total_amount is None or float(payload.total_amount) < 0:
+            raise ReceiptValidationError("Total amount must be non-negative and not null")
+        updates["total_amount"] = float(payload.total_amount)
+    if "currency" in payload.fields_set:
+        updates["currency"] = _validate_currency_code(payload.currency)
+    if "order_number" in payload.fields_set:
+        updates["order_number"] = (
+            normalize_order_number(payload.order_number)
+            if payload.order_number is not None
+            else None
+        )
+    if "notes" in payload.fields_set:
+        updates["notes"] = payload.notes
+    return updates
 
 
 def create_manual_receipt(

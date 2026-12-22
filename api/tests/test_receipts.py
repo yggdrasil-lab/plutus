@@ -783,3 +783,183 @@ class TestReceiptsRouter(unittest.TestCase):
         products_res = self.client.get("/products")
         self.assertEqual(products_res.status_code, 200)
         self.assertEqual(products_res.json()["products"][0]["tags"], [])
+
+    def test_patch_receipt_header_fixes_date_and_auto_matches(self):
+        tx = Transaction(
+            transaction_date=date(2026, 11, 5),
+            account_id=self.acc.id,
+            amount=-100.50,
+            currency="NZD",
+            merchant="FreshMart Metro",
+            category="Groceries",
+            raw_hash="hash_freshmart_flip_1",
+        )
+        self.db.add(tx)
+        self.db.commit()
+        self.db.refresh(tx)
+
+        create_res = self.client.post(
+            "/receipts",
+            json={
+                "receipt_date": "2026-05-11",
+                "merchant": "FreshMart Metro",
+                "total_amount": 100.50,
+                "currency": "NZD",
+            },
+        )
+        self.assertEqual(create_res.status_code, 201)
+        created = create_res.json()
+        self.assertEqual(created["status"], "unlinked")
+        self.assertIsNone(created["transaction_id"])
+
+        patch_res = self.client.patch(
+            f"/receipts/{created['id']}",
+            json={"receipt_date": "2026-11-05"},
+        )
+        self.assertEqual(patch_res.status_code, 200)
+        patched = patch_res.json()
+        self.assertEqual(patched["receipt_date"], "2026-11-05")
+        self.assertEqual(patched["status"], "matched")
+        self.assertEqual(patched["transaction_id"], tx.id)
+
+    def test_patch_receipt_header_preserves_link_and_clears_optional_fields(self):
+        tx = Transaction(
+            transaction_date=date(2026, 11, 8),
+            account_id=self.acc.id,
+            amount=-64.20,
+            currency="NZD",
+            merchant="FreshMart Metro",
+            category="Groceries",
+            raw_hash="hash_freshmart_link_1",
+        )
+        self.db.add(tx)
+        self.db.commit()
+        self.db.refresh(tx)
+
+        create_res = self.client.post(
+            "/receipts",
+            json={
+                "receipt_date": "2026-11-08",
+                "merchant": "FreshMart Metro",
+                "total_amount": 64.20,
+                "currency": "NZD",
+                "order_number": "ORD-1001",
+                "notes": "Everyday Visa purchase",
+            },
+        )
+        self.assertEqual(create_res.status_code, 201)
+        receipt_id = create_res.json()["id"]
+        self.assertEqual(create_res.json()["status"], "matched")
+        self.assertEqual(create_res.json()["transaction_id"], tx.id)
+
+        update_res = self.client.patch(
+            f"/receipts/{receipt_id}",
+            json={"merchant": "FreshMart Metro Online", "currency": "nzd"},
+        )
+        self.assertEqual(update_res.status_code, 200)
+        updated = update_res.json()
+        self.assertEqual(updated["merchant"], "FreshMart Metro Online")
+        self.assertEqual(updated["currency"], "NZD")
+        self.assertEqual(updated["order_number"], "ORD-1001")
+        self.assertEqual(updated["notes"], "Everyday Visa purchase")
+        self.assertEqual(updated["status"], "matched")
+        self.assertEqual(updated["transaction_id"], tx.id)
+
+        clear_res = self.client.patch(
+            f"/receipts/{receipt_id}",
+            json={"order_number": None, "notes": None},
+        )
+        self.assertEqual(clear_res.status_code, 200)
+        cleared = clear_res.json()
+        self.assertIsNone(cleared["order_number"])
+        self.assertIsNone(cleared["notes"])
+        self.assertEqual(cleared["status"], "matched")
+        self.assertEqual(cleared["transaction_id"], tx.id)
+
+        self.client.patch(f"/receipts/{receipt_id}", json={"order_number": "ORD-1002"})
+        blank_clear_res = self.client.patch(
+            f"/receipts/{receipt_id}",
+            json={"order_number": "   "},
+        )
+        self.assertEqual(blank_clear_res.status_code, 200)
+        self.assertIsNone(blank_clear_res.json()["order_number"])
+        self.assertEqual(blank_clear_res.json()["transaction_id"], tx.id)
+
+    def test_patch_receipt_header_validation_and_404(self):
+        not_found = self.client.patch("/receipts/999999", json={"merchant": "FreshMart Metro"})
+        self.assertEqual(not_found.status_code, 404)
+
+        create_res = self.client.post(
+            "/receipts",
+            json={
+                "receipt_date": "2026-11-10",
+                "merchant": "FreshMart Metro",
+                "total_amount": 45.00,
+                "currency": "NZD",
+            },
+        )
+        self.assertEqual(create_res.status_code, 201)
+        receipt_id = create_res.json()["id"]
+
+        invalid_payloads = [
+            {},
+            {"merchant": "   "},
+            {"merchant": None},
+            {"receipt_date": None},
+            {"total_amount": None},
+            {"currency": None},
+            {"currency": "ZZ"},
+            {"currency": "123"},
+            {"currency": "NZ$"},
+        ]
+        for body in invalid_payloads:
+            res = self.client.patch(f"/receipts/{receipt_id}", json=body)
+            self.assertIn(res.status_code, (400, 422), f"Expected 400/422 for {body}, got {res.status_code}")
+
+        neg_res = self.client.patch(f"/receipts/{receipt_id}", json={"total_amount": -1.0})
+        self.assertIn(neg_res.status_code, (400, 422))
+
+        get_res = self.client.get(f"/receipts/{receipt_id}")
+        self.assertEqual(get_res.status_code, 200)
+        self.assertEqual(get_res.json()["currency"], "NZD")
+        self.assertEqual(get_res.json()["merchant"], "FreshMart Metro")
+
+    def test_get_receipt_candidates_wide_window_vs_auto_match(self):
+        tx = Transaction(
+            transaction_date=date(2026, 11, 5),
+            account_id=self.acc.id,
+            amount=-100.50,
+            currency="NZD",
+            merchant="FreshMart Metro",
+            category="Groceries",
+            raw_hash="hash_freshmart_wide_1",
+        )
+        self.db.add(tx)
+        self.db.commit()
+        self.db.refresh(tx)
+
+        create_res = self.client.post(
+            "/receipts",
+            json={
+                "receipt_date": (date(2026, 11, 5) - timedelta(days=183)).isoformat(),
+                "merchant": "FreshMart Metro",
+                "total_amount": 100.50,
+                "currency": "NZD",
+            },
+        )
+        self.assertEqual(create_res.status_code, 201)
+        receipt_id = create_res.json()["id"]
+        self.assertEqual(create_res.json()["status"], "unlinked")
+
+        narrow_res = self.client.get(f"/receipts/{receipt_id}/candidates?wide=false")
+        self.assertEqual(narrow_res.status_code, 200)
+        self.assertEqual(narrow_res.json(), [])
+
+        wide_res = self.client.get(f"/receipts/{receipt_id}/candidates?wide=true")
+        self.assertEqual(wide_res.status_code, 200)
+        self.assertEqual(len(wide_res.json()), 1)
+        self.assertEqual(wide_res.json()[0]["transaction_id"], tx.id)
+
+        outcome = match_receipt_to_transaction(self.db, receipt_id)
+        self.assertIsNone(outcome.matched_transaction_id)
+        self.assertEqual(outcome.status, "unlinked")

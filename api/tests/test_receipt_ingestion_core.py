@@ -221,11 +221,16 @@ def test_dynamic_category_taxonomy_prompts(db_session: Session) -> None:
     assert "Transfers" not in live_opts
     assert "Income" not in live_opts
 
-    single_prompt = build_receipt_parsing_prompt(db_session)
+    single_prompt = build_receipt_parsing_prompt(db_session, reference_date=date(2026, 11, 19))
     multi_prompt = build_multi_order_email_receipt_prompt(db_session)
     assert "Pet Care" in single_prompt
     assert "Pet Care" in multi_prompt
     assert "Retired Hobby" not in single_prompt
+    assert "DD/MM/YY" in single_prompt
+    assert "DD/MM/YYYY" in single_prompt
+    assert "2026-11-19" in single_prompt
+    assert "DD/MM/YY" in multi_prompt
+    assert "DD/MM/YYYY" in multi_prompt
 
     gateway = InMemoryAiGateway(
         text_responses=[

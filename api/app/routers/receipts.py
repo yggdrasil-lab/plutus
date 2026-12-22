@@ -19,6 +19,7 @@ from app.schemas import (
     ProductStatisticItem,
     ProductStatisticsResponse,
     ReceiptCreate,
+    ReceiptHeaderUpdate,
     ReceiptItemRead,
     ReceiptItemUpdate,
     ReceiptRead,
@@ -27,6 +28,7 @@ from app.schemas import (
 from app.services.receipt_ingestion import (
     ManualReceiptInput,
     PdfTextExtractor,
+    ReceiptHeaderUpdateInput,
     ReceiptIngestionError,
     ReceiptItemDraft,
     ReceiptItemSnapshot,
@@ -41,6 +43,7 @@ from app.services.receipt_ingestion import (
     get_pdf_text_extractor,
     reconcile_unlinked_receipts,
     reprocess_receipt_media,
+    update_receipt_header,
     upload_receipt_media,
 )
 
@@ -264,11 +267,15 @@ def reprocess_receipt(
 @router.get("/{receipt_id}/candidates", response_model=list[TransactionCandidateRead])
 def list_receipt_candidates(
     receipt_id: int,
+    wide: bool = Query(
+        default=False,
+        description="Expand candidate search window to +/- 365 days for manual linking",
+    ),
     db: Session = Depends(get_db),
 ):
     """Return top 5 sorted candidate matching transactions for linking to this receipt."""
     try:
-        candidates = find_receipt_transaction_candidates(db, receipt_id, limit=5)
+        candidates = find_receipt_transaction_candidates(db, receipt_id, limit=5, wide=wide)
     except ReceiptIngestionError as exc:
         _raise_http_error(exc)
     return [_to_candidate_read(candidate) for candidate in candidates]
@@ -327,6 +334,32 @@ def get_receipt(
     if not receipt:
         raise HTTPException(status_code=404, detail="Receipt not found")
     return receipt
+
+
+@router.patch("/{receipt_id}", response_model=ReceiptRead)
+def patch_receipt_header(
+    receipt_id: int,
+    payload: ReceiptHeaderUpdate,
+    db: Session = Depends(get_db),
+):
+    """Update header fields on a receipt and re-attempt auto-matching if unlinked."""
+    try:
+        snapshot = update_receipt_header(
+            db,
+            receipt_id,
+            ReceiptHeaderUpdateInput(
+                receipt_date=payload.receipt_date,
+                merchant=payload.merchant,
+                total_amount=payload.total_amount,
+                currency=payload.currency,
+                order_number=payload.order_number,
+                notes=payload.notes,
+                fields_set=frozenset(payload.model_fields_set),
+            ),
+        )
+    except ReceiptIngestionError as exc:
+        _raise_http_error(exc)
+    return _to_receipt_read(snapshot)
 
 
 @router.delete("/{receipt_id}", status_code=status.HTTP_204_NO_CONTENT)

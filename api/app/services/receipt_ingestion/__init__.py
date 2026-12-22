@@ -7,6 +7,7 @@ from app.services.receipt_ingestion._types import (
     PayslipEmailIngestionResult,
     PdfTextExtractor,
     PurchaseEmailIngestionResult,
+    ReceiptHeaderUpdateInput,
     ReceiptIngestionError,
     ReceiptItemDraft,
     ReceiptItemSnapshot,
@@ -33,6 +34,7 @@ from app.services.receipt_ingestion.email_ingestion import ingest_purchase_recei
 from app.services.receipt_ingestion.lifecycle import (
     create_manual_receipt,
     reprocess_receipt_media,
+    update_receipt_header,
     upload_receipt_media,
 )
 from app.services.receipt_ingestion.matching import (
@@ -85,6 +87,7 @@ __all__ = [
     "PayslipEmailIngestionResult",
     "PdfTextExtractor",
     "PurchaseEmailIngestionResult",
+    "ReceiptHeaderUpdateInput",
     "ReceiptIngestionError",
     "ReceiptItemDraft",
     "ReceiptItemSnapshot",
@@ -133,5 +136,6 @@ __all__ = [
     "reprocess_receipt_media",
     "resolve_order_date",
     "sanitize_receipt_email_content",
+    "update_receipt_header",
     "upload_receipt_media",
 ]
