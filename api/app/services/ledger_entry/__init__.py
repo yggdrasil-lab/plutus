@@ -35,6 +35,7 @@ from app.services.ledger_entry.mutations import (
 from app.services.ledger_entry.statements import (
     commit_parsed_statement,
     process_statement_upload,
+    resolve_statement_account_match,
 )
 from app.services.ledger_entry.tags import (
     collect_existing_tags,
@@ -79,6 +80,7 @@ __all__ = [
     "record_transaction",
     "replace_manual_splits",
     "resolve_default_account",
+    "resolve_statement_account_match",
     "strip_redundant_tags",
     "transaction_load_options",
     "update_transaction",

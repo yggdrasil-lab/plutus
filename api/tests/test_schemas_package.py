@@ -79,6 +79,7 @@ from app.schemas import (
     RunwayTierBreakdown,
     SpendingBreakdownResponse,
     StatementParseResult,
+    StatementUploadResponse,
     SyncAccountSummary,
     SyncResult,
     TagCategoryBreakdownItem,
@@ -194,6 +195,7 @@ EXPECTED_PUBLIC_SYMBOLS = {
     "RunwayTierBreakdown",
     "SpendingBreakdownResponse",
     "StatementParseResult",
+    "StatementUploadResponse",
     "SyncAccountSummary",
     "SyncResult",
     "TagCategoryBreakdownItem",
@@ -333,6 +335,7 @@ SUBMODULE_SYMBOL_MAP = {
         "InboundEmailDispatchResult",
         "ParsedTransaction",
         "StatementParseResult",
+        "StatementUploadResponse",
     ],
     loans_mod: [
         "VALID_LOAN_TYPES",

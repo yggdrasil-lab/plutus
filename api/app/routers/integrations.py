@@ -15,7 +15,7 @@ from app.schemas import (
     InboundEmailDispatchPayload,
     InboundEmailDispatchResult,
     QuickLogRequest,
-    StatementParseResult,
+    StatementUploadResponse,
     SyncResult,
     TransactionRead,
 )
@@ -103,7 +103,7 @@ def quick_log_expense(
     return result.transaction
 
 
-@router.post("/statement", response_model=StatementParseResult)
+@router.post("/statement", response_model=StatementUploadResponse)
 async def upload_statement(
     file: UploadFile = File(...),
     institution: str = Query(default="auto", description="Institution name, or 'auto' for automatic content detection"),
@@ -111,7 +111,7 @@ async def upload_statement(
     account_id: Optional[int] = Query(default=None),
     closing_balance: Optional[float] = Query(default=None, description="Optional manual closing balance override"),
     tier: Optional[str] = Query(default=None, description="Asset tier: cash, growth, or locked"),
-    account_type: Optional[str] = Query(default=None, description="Account type: checking, savings, brokerage, kiwisaver"),
+    account_type: Optional[str] = Query(default=None, description="Account type: checking, savings, brokerage, kiwisaver, credit_card, credit_line"),
     account_name: Optional[str] = Query(default=None, description="Custom account name"),
     currency: Optional[str] = Query(default=None, description="Custom currency override (e.g. SGD, USD, NZD)"),
     db: Session = Depends(get_db),
@@ -137,7 +137,7 @@ async def upload_statement(
         )
     except LedgerEntryBadRequestError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-    return result.parse_result
+    return StatementUploadResponse.from_upload_result(result)
 
 
 @router.post("/sync/{provider}", response_model=SyncResult)

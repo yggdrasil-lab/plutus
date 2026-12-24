@@ -197,7 +197,13 @@ class StatementUploadResult:
     parse_result: StatementParseResult
     committed: bool = False
     account_id: Optional[int] = None
+    account_name: Optional[str] = None
     account_created: bool = False
+    matched_account_id: Optional[int] = None
+    matched_account_name: Optional[str] = None
+    account_match_reason: Optional[str] = None
+    transactions_created: int = 0
+    transactions_skipped: int = 0
     snapshot_upserted: bool = False
 
 

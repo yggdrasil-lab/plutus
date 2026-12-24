@@ -44,6 +44,7 @@ from .integrations import (
     EmailAttachmentPayload,
     InboundEmailDispatchPayload,
     InboundEmailDispatchResult,
+    StatementUploadResponse,
     SyncAccountSummary,
     SyncResult,
 )
@@ -184,6 +185,7 @@ __all__ = [
     "RunwayTierBreakdown",
     "SpendingBreakdownResponse",
     "StatementParseResult",
+    "StatementUploadResponse",
     "SyncAccountSummary",
     "SyncResult",
     "TagCategoryBreakdownItem",
