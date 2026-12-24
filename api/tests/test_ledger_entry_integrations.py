@@ -582,6 +582,58 @@ def test_no_double_institution_prefix_on_autocreate(db_session: Session) -> None
     assert created_everyday.name == "DBS Bank Multiplier"
 
 
+def test_autocreate_prefers_parsed_account_type_and_honors_caller_when_unknown(
+    db_session: Session,
+) -> None:
+    card_res = commit_parsed_statement(
+        db_session,
+        parse_result=_sample_parse_result(
+            institution="DBS Bank",
+            account_name="DBS Vantage Card",
+            account_type="credit_card",
+            account_number_masked="4321-XXXX-XXXX-8765",
+            closing_balance=320.0,
+            currency="SGD",
+        ),
+        filename="vantage.pdf",
+        institution="DBS Bank",
+        account_type="savings",
+    )
+    assert card_res.account_created is True
+    created_card = db_session.get(Account, card_res.account_id)
+    assert created_card is not None
+    assert created_card.account_type == "credit_card"
+    assert created_card.account_number_last4 == "8765"
+    card_snap = db_session.scalar(
+        select(AssetSnapshot).where(AssetSnapshot.account_id == created_card.id)
+    )
+    assert card_snap is not None
+    assert float(card_snap.balance) == pytest.approx(-320.0)
+
+    savings_res = commit_parsed_statement(
+        db_session,
+        parse_result=_sample_parse_result(
+            institution="Pacific Bank",
+            account_name="Goal Saver",
+            account_type=None,
+            closing_balance=400.0,
+            currency="NZD",
+        ),
+        filename="saver.csv",
+        institution="Pacific Bank",
+        account_type="savings",
+    )
+    assert savings_res.account_created is True
+    created_savings = db_session.get(Account, savings_res.account_id)
+    assert created_savings is not None
+    assert created_savings.account_type == "savings"
+    savings_snap = db_session.scalar(
+        select(AssetSnapshot).where(AssetSnapshot.account_id == created_savings.id)
+    )
+    assert savings_snap is not None
+    assert float(savings_snap.balance) == pytest.approx(400.0)
+
+
 def test_explicit_invalid_account_id_fails_loud_400(
     session_and_client: tuple[sessionmaker[Session], Session, TestClient],
 ) -> None:

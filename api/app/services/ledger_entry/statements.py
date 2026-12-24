@@ -172,6 +172,14 @@ def _query_institution_candidates(db: Session, target_institution: str) -> list[
     )
 
 
+def _resolve_effective_account_type(
+    parse_result: StatementParseResult,
+    account_type: Optional[str],
+) -> Optional[str]:
+    """Prefer parsed statement account type over caller fallback so matching and creation stay aligned."""
+    return parse_result.account_type or account_type
+
+
 def _match_candidate(
     candidates: list[Account],
     parse_result: StatementParseResult,
@@ -187,7 +195,7 @@ def _match_candidate(
         if matched is not None:
             return matched, "account_number_last4"
 
-    effective_type = parse_result.account_type or account_type
+    effective_type = _resolve_effective_account_type(parse_result, account_type)
     matched = _match_by_name(
         candidates, account_name, parse_result.account_name, effective_type, target_currency
     )
@@ -238,7 +246,7 @@ def _create_statement_account(
     resolved_tier = _resolve_account_tier(target_institution, tier)
     resolved_type, expected_return = _resolve_type_and_return(
         resolved_tier,
-        account_type or parse_result.account_type,
+        _resolve_effective_account_type(parse_result, account_type),
     )
     resolved_name = _format_statement_account_name(
         target_institution,
