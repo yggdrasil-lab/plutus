@@ -37,8 +37,14 @@ from app.services.ledger_entry import (
     commit_parsed_statement,
     dispatch_inbound_email,
     process_statement_upload,
+    resolve_statement_account_match,
 )
-from app.services.statement_parser import ParsedTransaction, StatementParseResult
+from app.services.statement_parser import (
+    ParsedTransaction,
+    PdfDocumentContent,
+    PdfPageContent,
+    StatementParseResult,
+)
 from app.services.sync_scheduler import run_scheduled_sync_once
 
 
@@ -101,6 +107,8 @@ def _sample_parse_result(
     *,
     institution: str = "Unknown",
     account_name: str | None = None,
+    account_type: str | None = None,
+    account_number_masked: str | None = None,
     closing_balance: float | None = 500.0,
     end_date: date | None = date(2026, 11, 15),
     currency: str = "NZD",
@@ -108,6 +116,8 @@ def _sample_parse_result(
     return StatementParseResult(
         institution=institution,
         account_name=account_name,
+        account_type=account_type,
+        account_number_masked=account_number_masked,
         transaction_count=1,
         transactions=[
             ParsedTransaction(
@@ -293,8 +303,413 @@ def test_http_statement_upload_parity_400_and_200(
     body = ok_resp.json()
     assert body["institution"] == "Pacific Bank"
     assert body["transaction_count"] == 2
+    assert body["committed"] is True
+    assert body["account_created"] is True
+    assert body["committed_account_name"] is not None
+    assert body["transactions_created"] == 2
+    assert body["transactions_skipped"] == 0
+    assert body["snapshot_upserted"] is True
     assert db.scalar(select(Account)) is not None
     assert len(db.scalars(select(Transaction)).all()) == 2
+
+
+def test_dry_run_matches_unique_institution_type_currency_without_writes(
+    db_session: Session,
+) -> None:
+    card = Account(
+        name="Pacific Rewards Card",
+        account_type="credit_card",
+        tier="cash",
+        institution="DBS Bank",
+        currency="SGD",
+        account_number_last4=None,
+        is_active=True,
+    )
+    db_session.add(card)
+    db_session.commit()
+    db_session.refresh(card)
+
+    def _fake_pdf(_b: bytes) -> PdfDocumentContent:
+        text = (
+            "DBS Bank Ltd\n"
+            "Live Fresh Dbs Visa Paywave Platinum Card\n"
+            "Card No: 4321-XXXX-XXXX-8765\n"
+            "STATEMENT DATE 20 Nov 2026\n"
+            "NEW BALANCE S$180.00\n"
+            "15 Nov 2026 DEMO CAFE 1001 18.00\n"
+        )
+        return PdfDocumentContent(pages=(PdfPageContent(text=text),))
+
+    preview = process_statement_upload(
+        db_session,
+        StatementUploadInput(
+            filename="dbs_card.pdf",
+            content=b"%PDF-mock",
+            commit=False,
+            account_type="savings",
+        ),
+        pdf_extractor=_fake_pdf,
+    )
+
+    assert preview.committed is False
+    assert preview.matched_account_id == card.id
+    assert preview.matched_account_name == "Pacific Rewards Card"
+    assert preview.account_match_reason == "unique_institution_and_type"
+    db_session.refresh(card)
+    assert card.account_number_last4 is None
+    assert db_session.scalars(select(Transaction)).all() == []
+
+
+def test_commit_links_existing_card_backfills_last4_and_dedups_reupload(
+    db_session: Session,
+) -> None:
+    card = Account(
+        name="DBS Altitude Card",
+        account_type="credit_card",
+        tier="cash",
+        institution="DBS Bank",
+        currency="SGD",
+        account_number_last4=None,
+        is_active=True,
+    )
+    db_session.add(card)
+    db_session.commit()
+    db_session.refresh(card)
+
+    pr = _sample_parse_result(
+        institution="DBS Bank",
+        account_name="Live Fresh Dbs Visa Paywave Platinum Card",
+        account_type="credit_card",
+        account_number_masked="4321-XXXX-XXXX-8765",
+        closing_balance=250.0,
+        currency="SGD",
+    )
+    first = commit_parsed_statement(
+        db_session,
+        parse_result=pr,
+        filename="dbs.pdf",
+        institution="auto",
+        account_type="savings",
+    )
+
+    assert first.committed is True
+    assert first.account_id == card.id
+    assert first.account_name == "DBS Altitude Card"
+    assert first.account_created is False
+    assert first.matched_account_id == card.id
+    assert first.matched_account_name == "DBS Altitude Card"
+    assert first.account_match_reason == "unique_institution_and_type"
+    assert first.transactions_created == 1
+    assert first.transactions_skipped == 0
+    assert first.snapshot_upserted is True
+    assert len(db_session.scalars(select(Account)).all()) == 1
+    db_session.refresh(card)
+    assert card.account_number_last4 == "8765"
+
+    second = commit_parsed_statement(
+        db_session,
+        parse_result=pr,
+        filename="dbs.pdf",
+        institution="auto",
+        account_type="savings",
+    )
+    assert second.account_id == card.id
+    assert second.account_match_reason == "account_number_last4"
+    assert second.account_created is False
+    assert second.transactions_created == 0
+    assert second.transactions_skipped == 1
+
+
+def test_last4_disambiguates_multiple_credit_cards_and_name_guards_type(
+    db_session: Session,
+) -> None:
+    savings = Account(
+        name="DBS Live Fresh Savings",
+        account_type="savings",
+        tier="cash",
+        institution="DBS Bank",
+        currency="SGD",
+        is_active=True,
+    )
+    card_a = Account(
+        name="DBS Card One",
+        account_type="credit_card",
+        tier="cash",
+        institution="DBS Bank",
+        currency="SGD",
+        account_number_last4="1001",
+        is_active=True,
+    )
+    card_b = Account(
+        name="DBS Card Two",
+        account_type="credit_card",
+        tier="cash",
+        institution="DBS Bank",
+        currency="SGD",
+        account_number_last4="2002",
+        is_active=True,
+    )
+    db_session.add_all([savings, card_a, card_b])
+    db_session.commit()
+    db_session.refresh(card_b)
+
+    matched, reason = resolve_statement_account_match(
+        db_session,
+        parse_result=_sample_parse_result(
+            institution="DBS Bank",
+            account_name="DBS Live Fresh",
+            account_type="credit_card",
+            account_number_masked="5555-XXXX-XXXX-2002",
+            currency="SGD",
+        ),
+        target_institution="DBS Bank",
+        account_id=None,
+        account_type=None,
+        account_name=None,
+    )
+    assert matched is not None
+    assert matched.id == card_b.id
+    assert reason == "account_number_last4"
+
+    # Without matching last4, parsed name must NOT match savings for a credit_card statement
+    none_matched, none_reason = resolve_statement_account_match(
+        db_session,
+        parse_result=_sample_parse_result(
+            institution="DBS Bank",
+            account_name="DBS Live Fresh",
+            account_type="credit_card",
+            account_number_masked=None,
+            currency="SGD",
+        ),
+        target_institution="DBS Bank",
+        account_id=None,
+        account_type=None,
+        account_name=None,
+    )
+    assert none_matched is None
+    assert none_reason is None
+
+
+def test_ambiguous_institution_preview_none_and_commit_creates_parsed_type(
+    db_session: Session,
+) -> None:
+    card_a = Account(
+        name="DBS Card A",
+        account_type="credit_card",
+        tier="cash",
+        institution="DBS Bank",
+        currency="SGD",
+        account_number_last4="1001",
+        is_active=True,
+    )
+    card_b = Account(
+        name="DBS Card B",
+        account_type="credit_card",
+        tier="cash",
+        institution="DBS Bank",
+        currency="SGD",
+        account_number_last4="2002",
+        is_active=True,
+    )
+    db_session.add_all([card_a, card_b])
+    db_session.commit()
+
+    def _fake_pdf(_b: bytes) -> PdfDocumentContent:
+        text = (
+            "DBS Bank Ltd\n"
+            "Live Fresh Dbs Visa Paywave Platinum Card\n"
+            "Card No: 4321-XXXX-XXXX-8765\n"
+            "STATEMENT DATE 20 Nov 2026\n"
+            "NEW BALANCE S$95.00\n"
+            "15 Nov 2026 DEMO SHOP 1001 95.00\n"
+        )
+        return PdfDocumentContent(pages=(PdfPageContent(text=text),))
+
+    preview = process_statement_upload(
+        db_session,
+        StatementUploadInput(filename="new_card.pdf", content=b"%PDF", commit=False),
+        pdf_extractor=_fake_pdf,
+    )
+    assert preview.matched_account_id is None
+    assert preview.account_match_reason is None
+
+    committed = process_statement_upload(
+        db_session,
+        StatementUploadInput(filename="new_card.pdf", content=b"%PDF", commit=True),
+        pdf_extractor=_fake_pdf,
+    )
+    assert committed.account_created is True
+    created = db_session.get(Account, committed.account_id)
+    assert created is not None
+    assert created.account_type == "credit_card"
+    assert created.account_number_last4 == "8765"
+    assert not created.name.lower().startswith("dbs bank dbs")
+
+
+def test_no_double_institution_prefix_on_autocreate(db_session: Session) -> None:
+    cashline = commit_parsed_statement(
+        db_session,
+        parse_result=_sample_parse_result(
+            institution="DBS Bank",
+            account_name="DBS Cashline",
+            account_type="credit_line",
+            closing_balance=None,
+            end_date=None,
+            currency="SGD",
+        ),
+        filename="cashline.pdf",
+        institution="DBS Bank",
+    )
+    created_cashline = db_session.get(Account, cashline.account_id)
+    assert created_cashline is not None
+    assert created_cashline.name == "DBS Cashline"
+
+    everyday = commit_parsed_statement(
+        db_session,
+        parse_result=_sample_parse_result(
+            institution="DBS Bank",
+            account_name="Multiplier",
+            account_type="savings",
+            closing_balance=None,
+            end_date=None,
+            currency="SGD",
+        ),
+        filename="mult.pdf",
+        institution="DBS Bank",
+    )
+    created_everyday = db_session.get(Account, everyday.account_id)
+    assert created_everyday is not None
+    assert created_everyday.name == "DBS Bank Multiplier"
+
+
+def test_autocreate_prefers_parsed_account_type_and_honors_caller_when_unknown(
+    db_session: Session,
+) -> None:
+    card_res = commit_parsed_statement(
+        db_session,
+        parse_result=_sample_parse_result(
+            institution="DBS Bank",
+            account_name="DBS Vantage Card",
+            account_type="credit_card",
+            account_number_masked="4321-XXXX-XXXX-8765",
+            closing_balance=320.0,
+            currency="SGD",
+        ),
+        filename="vantage.pdf",
+        institution="DBS Bank",
+        account_type="savings",
+    )
+    assert card_res.account_created is True
+    created_card = db_session.get(Account, card_res.account_id)
+    assert created_card is not None
+    assert created_card.account_type == "credit_card"
+    assert created_card.account_number_last4 == "8765"
+    card_snap = db_session.scalar(
+        select(AssetSnapshot).where(AssetSnapshot.account_id == created_card.id)
+    )
+    assert card_snap is not None
+    assert float(card_snap.balance) == pytest.approx(-320.0)
+
+    savings_res = commit_parsed_statement(
+        db_session,
+        parse_result=_sample_parse_result(
+            institution="Pacific Bank",
+            account_name="Goal Saver",
+            account_type=None,
+            closing_balance=400.0,
+            currency="NZD",
+        ),
+        filename="saver.csv",
+        institution="Pacific Bank",
+        account_type="savings",
+    )
+    assert savings_res.account_created is True
+    created_savings = db_session.get(Account, savings_res.account_id)
+    assert created_savings is not None
+    assert created_savings.account_type == "savings"
+    savings_snap = db_session.scalar(
+        select(AssetSnapshot).where(AssetSnapshot.account_id == created_savings.id)
+    )
+    assert savings_snap is not None
+    assert float(savings_snap.balance) == pytest.approx(400.0)
+
+
+def test_explicit_invalid_account_id_fails_loud_400(
+    session_and_client: tuple[sessionmaker[Session], Session, TestClient],
+) -> None:
+    _factory, db, client = session_and_client
+
+    with pytest.raises(LedgerEntryBadRequestError, match="Account 99999 not found"):
+        resolve_statement_account_match(
+            db,
+            parse_result=_sample_parse_result(institution="Pacific Bank"),
+            target_institution="Pacific Bank",
+            account_id=99999,
+            account_type=None,
+            account_name=None,
+        )
+
+    resp = client.post(
+        "/integrations/statement?account_id=99999&commit=false",
+        files={"file": ("pacific.csv", _sample_csv_bytes(), "text/csv")},
+    )
+    assert resp.status_code == 400
+    assert "99999" in resp.json()["detail"]
+
+
+def test_http_statement_preview_commit_and_dedup_telemetry(
+    session_and_client: tuple[sessionmaker[Session], Session, TestClient],
+) -> None:
+    _factory, db, client = session_and_client
+    existing = Account(
+        name="Pacific Checking 1001",
+        account_type="checking",
+        tier="cash",
+        institution="Pacific Bank",
+        currency="NZD",
+        is_active=True,
+    )
+    db.add(existing)
+    db.commit()
+    db.refresh(existing)
+
+    preview_resp = client.post(
+        "/integrations/statement?institution=Pacific%20Bank&commit=false",
+        files={"file": ("pacific.csv", _sample_csv_bytes(), "text/csv")},
+    )
+    assert preview_resp.status_code == 200
+    preview = preview_resp.json()
+    assert preview["committed"] is False
+    assert preview["matched_account_id"] == existing.id
+    assert preview["matched_account_name"] == "Pacific Checking 1001"
+    assert preview["account_match_reason"] == "unique_institution_and_currency"
+    assert preview["transactions_created"] == 0
+    assert preview["transactions_skipped"] == 0
+    assert db.scalars(select(Transaction)).all() == []
+
+    commit_resp = client.post(
+        "/integrations/statement?institution=Pacific%20Bank&commit=true&closing_balance=923.50",
+        files={"file": ("pacific.csv", _sample_csv_bytes(), "text/csv")},
+    )
+    assert commit_resp.status_code == 200
+    committed = commit_resp.json()
+    assert committed["committed"] is True
+    assert committed["account_id"] == existing.id
+    assert committed["committed_account_name"] == "Pacific Checking 1001"
+    assert committed["account_created"] is False
+    assert committed["transactions_created"] == 2
+    assert committed["transactions_skipped"] == 0
+    assert committed["snapshot_upserted"] is True
+
+    reupload_resp = client.post(
+        "/integrations/statement?institution=Pacific%20Bank&commit=true&closing_balance=923.50",
+        files={"file": ("pacific.csv", _sample_csv_bytes(), "text/csv")},
+    )
+    assert reupload_resp.status_code == 200
+    reupload = reupload_resp.json()
+    assert reupload["account_id"] == existing.id
+    assert reupload["transactions_created"] == 0
+    assert reupload["transactions_skipped"] == 2
 
 
 def test_dispatch_inbound_email_staging_and_detached_duplicate(
