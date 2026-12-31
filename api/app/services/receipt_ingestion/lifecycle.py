@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import date
+import math
 from typing import Any, Optional
 
 from sqlalchemy.orm import Session
@@ -95,9 +96,12 @@ def _validate_header_update_fields(payload: ReceiptHeaderUpdateInput) -> dict[st
             raise ReceiptValidationError("Merchant cannot be empty")
         updates["merchant"] = merchant[:150]
     if "total_amount" in payload.fields_set:
-        if payload.total_amount is None or float(payload.total_amount) < 0:
-            raise ReceiptValidationError("Total amount must be non-negative and not null")
-        updates["total_amount"] = float(payload.total_amount)
+        if payload.total_amount is None or isinstance(payload.total_amount, bool):
+            raise ReceiptValidationError("Total amount must be a finite non-negative number")
+        parsed_total = float(payload.total_amount)
+        if not math.isfinite(parsed_total) or parsed_total < 0:
+            raise ReceiptValidationError("Total amount must be a finite non-negative number")
+        updates["total_amount"] = parsed_total
     if "currency" in payload.fields_set:
         updates["currency"] = _validate_currency_code(payload.currency)
     if "order_number" in payload.fields_set:
