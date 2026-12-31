@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 import random
 import sys
+from typing import Any
 
 from PIL import Image
 import pytest
@@ -509,5 +510,72 @@ def test_purchase_email_prompt_includes_custom_active_category_taxonomy() -> Non
             )
         assert len(gateway.text_requests) == 2
         assert all("Model Kits" in req.user_prompt for req in gateway.text_requests)
+    finally:
+        Base.metadata.drop_all(bind=engine)
+
+
+@pytest.mark.parametrize(
+    "invalid_total",
+    [float("nan"), float("inf"), float("-inf"), -0.01, True, None],
+)
+def test_update_receipt_header_rejects_non_finite_negative_bool_or_null_total(
+    invalid_total: Any,
+) -> None:
+    session_factory, engine = _new_memory_session_factory()
+    try:
+        with session_factory() as db:
+            receipt = Receipt(
+                receipt_date=date(2026, 11, 20),
+                merchant="FreshMart Metro",
+                total_amount=12.50,
+            )
+            db.add(receipt)
+            db.commit()
+            db.refresh(receipt)
+
+            with pytest.raises(ReceiptValidationError, match="finite non-negative"):
+                update_receipt_header(
+                    db,
+                    receipt.id,
+                    ReceiptHeaderUpdateInput(
+                        total_amount=invalid_total,
+                        fields_set=frozenset({"total_amount"}),
+                    ),
+                )
+    finally:
+        Base.metadata.drop_all(bind=engine)
+
+
+def test_update_receipt_header_accepts_zero_and_positive_finite_total() -> None:
+    session_factory, engine = _new_memory_session_factory()
+    try:
+        with session_factory() as db:
+            receipt = Receipt(
+                receipt_date=date(2026, 11, 20),
+                merchant="FreshMart Metro",
+                total_amount=12.50,
+            )
+            db.add(receipt)
+            db.commit()
+            db.refresh(receipt)
+
+            zero_snap = update_receipt_header(
+                db,
+                receipt.id,
+                ReceiptHeaderUpdateInput(
+                    total_amount=0.0,
+                    fields_set=frozenset({"total_amount"}),
+                ),
+            )
+            positive_snap = update_receipt_header(
+                db,
+                receipt.id,
+                ReceiptHeaderUpdateInput(
+                    total_amount=42.75,
+                    fields_set=frozenset({"total_amount"}),
+                ),
+            )
+            assert zero_snap.total_amount == 0.0
+            assert positive_snap.total_amount == 42.75
     finally:
         Base.metadata.drop_all(bind=engine)
